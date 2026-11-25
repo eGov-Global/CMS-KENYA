@@ -69,6 +69,9 @@ globalConfigs:
   employeeIdleTimeoutMinutes: 15
   # Seconds of warning before the idle sign-out (0 = no warning).
   employeeIdleWarningSeconds: 60
+  # The same for citizens on citizen pages.
+  citizenIdleTimeoutMinutes: 15
+  citizenIdleWarningSeconds: 60
   loginTenantAllowlist: []
   # Employee inbox default list includes Resolved/Rejected (#46); false hides them until filtered (#144).
   pgrInboxIncludeResolvedRejected: true
