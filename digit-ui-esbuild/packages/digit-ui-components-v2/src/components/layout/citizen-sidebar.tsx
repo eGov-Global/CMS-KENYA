@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useLocation, useHistory } from "react-router-dom";
 import { Pencil, LogOut, Phone, AlertOctagon, LogIn } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { safeHref } from "../../lib/safeHref";
 
 declare const Digit: any;
 declare const window: any;
@@ -258,7 +259,7 @@ function SidebarRow({ item, isActive }: { item: NavItem; isActive: boolean }) {
   }
   if (item.kind === "external" && item.link) {
     return (
-      <a href={item.link} {...sharedHandlers}>
+      <a href={safeHref(item.link)} {...sharedHandlers}>
         {inner}
       </a>
     );

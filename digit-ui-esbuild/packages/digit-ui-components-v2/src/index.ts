@@ -58,3 +58,4 @@ export {
 
 // Utilities
 export { cn } from "./lib/cn";
+export { safeHref, isInAppPath, normaliseUrl } from "./lib/safeHref";
