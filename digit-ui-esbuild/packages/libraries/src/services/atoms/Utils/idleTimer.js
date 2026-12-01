@@ -7,12 +7,19 @@
 //   background tabs throttle timers and a closed laptop stops them, so the check
 //   also runs on every activity event and when the user returns to the tab.
 //   Activity that arrives AFTER the limit logs out instead of restarting it.
+// - The clock is checked every second (#234). It used to be every 15 seconds,
+//   so the warning appeared anywhere up to 15 s late and its countdown started
+//   below the configured time, which read as "inconsistent". A check is a clock
+//   read and one localStorage read, so once a second costs nothing noticeable;
+//   a hidden tab is throttled by the browser anyway and catches up on return.
 // - The last-activity time is SHARED (a plain timestamp in localStorage, no
 //   credential): activity in any open tab keeps every tab alive, so a forgotten
-//   background tab cannot sign out a tab the employee is using. It also survives
+//   background tab cannot sign out a tab the user is using. It also survives
 //   a reload or a browser "reopen closed tab", so a restored tab whose last
 //   activity is older than the limit is logged out as soon as it loads, instead
 //   of starting a fresh 15 minutes.
+
+import { userKey } from "./employeeSignOutBroadcast";
 
 export const DEFAULT_EMPLOYEE_IDLE_MINUTES = 15;
 
@@ -21,14 +28,18 @@ export const ACTIVITY_EVENTS = ["mousemove", "mousedown", "keydown", "touchstart
 /** localStorage key holding the last employee activity time (epoch ms). Not a secret. */
 export const LAST_ACTIVITY_KEY = "Digit.EmployeeLastActivity";
 
-/** sessionStorage key holding a citizen's last activity time (epoch ms). Not a secret. */
+/** localStorage key holding a citizen's last activity time (epoch ms). Not a secret. */
 export const CITIZEN_LAST_ACTIVITY_KEY = "Digit.CitizenLastActivity";
 
-// The same timer for both user types; only the settings and the clock differ.
-// An employee's tabs share one clock (localStorage) so a forgotten background
-// tab cannot sign out the tab in use. Each citizen tab is its own OTP login
-// (#224), so a citizen's clock lives in that tab (sessionStorage); it still
-// survives a reload or a "reopen closed tab", like the employee's.
+// The same timer for both user types; only the settings and the clock key differ.
+// A user's tabs share one clock (localStorage), so a forgotten background tab
+// cannot sign out the tab in use, and every tab signs out together: for
+// employees since #224, for citizens since #231 (each citizen tab used to keep
+// its own clock, so one tab could sign out while another kept counting). The
+// clock is per USER (userActivityKey, #235): a different user signed in in
+// another tab of the same browser keeps a clock of their own. The
+// clock survives a reload or a "reopen closed tab", so a restored tab whose last
+// activity is older than the limit is signed out as soon as it loads.
 // A citizen is timed on every page outside the employee app, the public landing
 // and privacy pages included: activity there keeps the clock fresh, where an
 // untimed landing page used to leave it stale and sign the citizen out the
@@ -45,7 +56,7 @@ const IDLE_PROFILES = {
     appliesOn: (segments) => !segments.includes("employee"),
     timeoutConfig: "CITIZEN_IDLE_TIMEOUT_MINUTES",
     warningConfig: "CITIZEN_IDLE_WARNING_SECONDS",
-    clockStorage: "sessionStorage",
+    clockStorage: "localStorage",
     activityKey: CITIZEN_LAST_ACTIVITY_KEY,
   },
 };
@@ -72,6 +83,19 @@ export const idleTimeoutMs = (configuredMinutes) => {
   if (!Number.isFinite(n)) return DEFAULT_EMPLOYEE_IDLE_MINUTES * 60 * 1000;
   if (n <= 0) return 0;
   return Math.round(n * 60 * 1000);
+};
+
+/**
+ * The last-activity key for ONE user: `<base>.<hash of the user's uuid>` (#235).
+ * Each user's tabs share a clock, but two different users signed in in tabs of
+ * the same browser (a shared desk computer) each keep their own: one's activity
+ * never keeps the other signed in, "Stay signed in" closes only that user's
+ * warning, and one user's idle sign-out leaves the other signed in. Carries a
+ * one-way hash, never the id. Without a uuid, the plain base key.
+ */
+export const userActivityKey = (baseKey, userId) => {
+  const hash = userKey(userId);
+  return hash ? `${baseKey}.${hash}` : baseKey;
 };
 
 /** A last-activity store over a Storage, under `key` (the employee's by default). Never throws. */
@@ -140,7 +164,7 @@ export const startIdleTimer = ({
   now = () => Date.now(),
   setInterval: setIntervalFn = (fn, ms) => setInterval(fn, ms),
   clearInterval: clearIntervalFn = (id) => clearInterval(id),
-  checkEveryMs = 15 * 1000,
+  checkEveryMs = 1000,
   warningCheckEveryMs = 1000,
   shared = null,
   writeEveryMs = 5 * 1000,
@@ -159,6 +183,9 @@ export const startIdleTimer = ({
   let warning = false;
   let warningIntervalId = null;
   const warns = warnBeforeMs > 0 && typeof onWarn === "function";
+  const everyMs = Math.min(checkEveryMs, timeoutMs);
+  // A faster check during the warning only when the regular one is slower.
+  const extraWarningChecks = warningCheckEveryMs < everyMs;
 
   const latestActivity = () => Math.max(last, sharedRead() || 0);
   const expired = () => now() - latestActivity() >= timeoutMs;
@@ -198,7 +225,7 @@ export const startIdleTimer = ({
     const close = signOutAt - now() <= warnBeforeMs;
     if (close && !warning) {
       warning = true;
-      warningIntervalId = setIntervalFn(check, warningCheckEveryMs);
+      if (extraWarningChecks) warningIntervalId = setIntervalFn(check, warningCheckEveryMs);
       onWarn(signOutAt);
     } else if (!close && warning) {
       warning = false;
@@ -242,7 +269,7 @@ export const startIdleTimer = ({
   ACTIVITY_EVENTS.forEach((e) => target.addEventListener(e, onActivity, { passive: true }));
   RETURN_EVENTS.forEach((e) => target.addEventListener(e, check));
   if (doc) DOC_RETURN_EVENTS.forEach((e) => doc.addEventListener(e, check));
-  intervalId = setIntervalFn(check, Math.min(checkEveryMs, timeoutMs));
+  intervalId = setIntervalFn(check, everyMs);
 
   // A restored tab may already be past the limit; otherwise publish "active now"
   // if nothing was recorded yet (a session from before this build). A tab

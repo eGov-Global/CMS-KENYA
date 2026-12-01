@@ -13,7 +13,7 @@ const SRC = path.join(ROOT, "packages/libraries/src/services/atoms/Utils/idleTim
 const { outputFiles } = esbuild.buildSync({ entryPoints: [SRC], bundle: true, write: false, format: "cjs", platform: "node", target: "es2018" });
 const mod = { exports: {} };
 vm.runInNewContext(outputFiles[0].text, { module: mod, exports: mod.exports });
-const { startIdleTimer, idleTimeoutMs, DEFAULT_EMPLOYEE_IDLE_MINUTES, ACTIVITY_EVENTS, storageActivityStore, markEmployeeActive, LAST_ACTIVITY_KEY, CITIZEN_LAST_ACTIVITY_KEY, idleProfileFor } = mod.exports;
+const { startIdleTimer, idleTimeoutMs, DEFAULT_EMPLOYEE_IDLE_MINUTES, ACTIVITY_EVENTS, storageActivityStore, markEmployeeActive, LAST_ACTIVITY_KEY, CITIZEN_LAST_ACTIVITY_KEY, idleProfileFor, userActivityKey } = mod.exports;
 
 const MIN = 60 * 1000;
 
@@ -200,12 +200,12 @@ test("an employee on employee pages gets the employee rules and the shared clock
   assert.strictEqual(p.activityKey, LAST_ACTIVITY_KEY);
 });
 
-test("a citizen on citizen pages gets the citizen rules and a clock kept in the tab", () => {
+test("a citizen on citizen pages gets the citizen rules and a clock shared by their tabs (#231)", () => {
   const p = idleProfileFor({ pathname: "/digit-ui/citizen/pgr/create-complaint/complaint-type", userType: "citizen" });
   assert.strictEqual(p.userType, "CITIZEN");
   assert.strictEqual(p.timeoutConfig, "CITIZEN_IDLE_TIMEOUT_MINUTES");
   assert.strictEqual(p.warningConfig, "CITIZEN_IDLE_WARNING_SECONDS");
-  assert.strictEqual(p.clockStorage, "sessionStorage");
+  assert.strictEqual(p.clockStorage, "localStorage", "one clock for all the citizen's tabs, not a separate timer per tab");
   assert.strictEqual(p.activityKey, CITIZEN_LAST_ACTIVITY_KEY);
   assert.notStrictEqual(CITIZEN_LAST_ACTIVITY_KEY, LAST_ACTIVITY_KEY);
 });
@@ -247,6 +247,59 @@ test("a citizen left idle is logged out by the same timer, on the citizen clock"
   assert.strictEqual(store.getItem(LAST_ACTIVITY_KEY), null, "the employee clock is untouched");
 });
 
+/* ---------------- one clock per user (#235) ---------------- */
+
+test("each user has their own clock key: a one-way hash of the uuid, stable, never the id", () => {
+  const a = userActivityKey(LAST_ACTIVITY_KEY, "uuid-alice");
+  const b = userActivityKey(LAST_ACTIVITY_KEY, "uuid-bob");
+  assert.notStrictEqual(a, b);
+  assert.strictEqual(a, userActivityKey(LAST_ACTIVITY_KEY, "uuid-alice"));
+  assert.ok(a.startsWith(`${LAST_ACTIVITY_KEY}.`));
+  assert.ok(!a.includes("alice"));
+  assert.ok(userActivityKey(CITIZEN_LAST_ACTIVITY_KEY, "uuid-alice").startsWith(`${CITIZEN_LAST_ACTIVITY_KEY}.`));
+  assert.strictEqual(userActivityKey(LAST_ACTIVITY_KEY, null), LAST_ACTIVITY_KEY, "no uuid: the plain key");
+  assert.strictEqual(userActivityKey(LAST_ACTIVITY_KEY, ""), LAST_ACTIVITY_KEY);
+});
+
+test("two different users in one browser: one's activity never keeps the other signed in", () => {
+  const local = memStore();
+  const alice = storageActivityStore(local, userActivityKey(LAST_ACTIVITY_KEY, "uuid-alice"));
+  const bob = storageActivityStore(local, userActivityKey(LAST_ACTIVITY_KEY, "uuid-bob"));
+  const hBob = harness(3 * MIN, { shared: bob });
+  for (let i = 0; i < 4; i += 1) {
+    hBob.advance(50 * 1000);
+    alice.write(hBob.now()); // Alice is working in her own tab
+  }
+  assert.strictEqual(hBob.idle(), 1, "Bob, idle for 3 minutes, is signed out although Alice was active");
+});
+
+test("two different users in one browser: one's idle sign-out leaves the other signed in", () => {
+  const local = memStore();
+  const start = 1_000_000;
+  const hAlice = harness(3 * MIN, { shared: storageActivityStore(local, userActivityKey(LAST_ACTIVITY_KEY, "uuid-alice")), start });
+  const bobClock = storageActivityStore(local, userActivityKey(LAST_ACTIVITY_KEY, "uuid-bob"));
+  const hBob = harness(3 * MIN, { shared: bobClock, start });
+  hAlice.advance(90 * 1000);
+  hBob.advance(90 * 1000);
+  bobClock.write(hBob.now()); // Bob works; Alice does not
+  hAlice.advance(90 * 1000);
+  hBob.advance(90 * 1000);
+  assert.strictEqual(hAlice.idle(), 1, "Alice is signed out at her 3 minutes");
+  assert.strictEqual(hBob.idle(), 0, "Bob stays signed in");
+});
+
+test("the same user's tabs still share one clock (#231)", () => {
+  const local = memStore();
+  const tab1 = storageActivityStore(local, userActivityKey(CITIZEN_LAST_ACTIVITY_KEY, "uuid-carol"));
+  const tab2 = storageActivityStore(local, userActivityKey(CITIZEN_LAST_ACTIVITY_KEY, "uuid-carol"));
+  const h = harness(3 * MIN, { shared: tab1 });
+  for (let i = 0; i < 4; i += 1) {
+    h.advance(50 * 1000);
+    tab2.write(h.now());
+  }
+  assert.strictEqual(h.idle(), 0, "activity in the same citizen's other tab keeps this one alive");
+});
+
 /* ---------------- wiring ---------------- */
 
 test("IdleLogout is mounted in the app next to SessionCollisionNotice", () => {
@@ -261,8 +314,17 @@ test("IdleLogout: the user type's own pages only, DIGIT login only, its own cloc
   assert.match(c, /config\(profile\.timeoutConfig\)/);
   assert.match(c, /config\(profile\.warningConfig\)/);
   assert.match(c, /isKeycloakAuth\(\)/, "Keycloak mode is skipped");
-  assert.match(c, /storageActivityStore\(window\[profile\.clockStorage\], profile\.activityKey\)/, "uses the profile's last-activity clock");
-  assert.match(c, /if \(userType !== "EMPLOYEE"\) return undefined;\s*return onEmployeeSignOut/, "the other-tab logout stays employee-only");
+  assert.match(
+    c,
+    /storageActivityStore\(window\[profile\.clockStorage\], userActivityKey\(profile\.activityKey, userId\)\)/,
+    "uses the profile's last-activity clock, one per user (#235)"
+  );
+  assert.match(c, /\}, \[userType, token, userId\]\);/, "a different user signing in restarts the timer on their own clock");
+  assert.match(
+    c,
+    /if \(userType !== "EMPLOYEE" && userType !== "CITIZEN"\) return undefined;\s*return onSignOutElsewhere\(\(\) => endThisLogin\(SIGN_OUT_REASONS\.OTHER_TAB\), \{ userType, userId \}\)/,
+    "employees and citizens both hear a logout in another tab, each on their own channel (#231)"
+  );
   assert.match(c, /Digit\.UserService\.logoutUser\(\)/, "ends the login on the server");
   // The automatic paths (idle, signed out in another tab) end only this tab's
   // login; only the user's own "Sign out now" click may run the full logout,
@@ -272,7 +334,7 @@ test("IdleLogout: the user type's own pages only, DIGIT login only, its own cloc
   assert.match(automatic, /redirectToLogin\(reason\)/, "clears only this tab's credentials");
   assert.doesNotMatch(automatic, /UserService\.logout\(\)/, "never the full logout, which runs localStorage.clear()");
   assert.match(c, /onIdle: \(\) => endThisLogin\(/, "idle uses the tab-only sign-out");
-  assert.match(c, /onEmployeeSignOut\(\(\) => endThisLogin\(/, "a logout in another tab uses the tab-only sign-out");
+  assert.match(c, /onSignOutElsewhere\(\(\) => endThisLogin\(/, "a logout in another tab uses the tab-only sign-out");
 });
 
 test("the idle limits are deploy settings in globalConfigs (bundled, ansible and Helm)", () => {
@@ -305,5 +367,53 @@ test("both login pages say why the user was signed out, through the one shared n
     assert.match(src, /import SignedOutNotice from "\.\.\/\.\.\/\.\.\/components\/SignedOutNotice"/, f);
     assert.match(src, /<SignedOutNotice \/>/, f);
     assert.doesNotMatch(src, /CORE_SIGNED_OUT_IDLE/, `${f} has no copy of its own`);
+  }
+});
+
+/* ---------------- on time: a check every second (#234) ---------------- */
+
+/** A clock and intervals stepped one second at a time, recording what was scheduled. */
+function secondHarness(timeoutMs, warnBeforeMs) {
+  let t = 1_000_000;
+  const intervals = new Map();
+  const scheduled = [];
+  let next = 1;
+  let warnedAt = null;
+  let signedOutAt = null;
+  const target = { addEventListener() {}, removeEventListener() {} };
+  startIdleTimer({
+    timeoutMs,
+    warnBeforeMs,
+    onWarn: () => (warnedAt = t),
+    onIdle: () => (signedOutAt = t),
+    target,
+    doc: target,
+    now: () => t,
+    setInterval: (fn, ms) => { const id = next++; intervals.set(id, fn); scheduled.push(ms); return id; },
+    clearInterval: (id) => intervals.delete(id),
+  });
+  const start = t;
+  return {
+    scheduled,
+    run: (ms) => { for (let i = 0; i < ms / 1000; i += 1) { t += 1000; [...intervals.values()].forEach((fn) => fn()); } },
+    warnedAfter: () => (warnedAt == null ? null : warnedAt - start),
+    signedOutAfter: () => (signedOutAt == null ? null : signedOutAt - start),
+  };
+}
+
+test("the clock is checked every second by default, with no second timer during the warning", () => {
+  const h = secondHarness(15 * MIN, 60 * 1000);
+  assert.deepStrictEqual(h.scheduled, [1000], "one 1-second check");
+  h.run(14 * MIN + 30 * 1000);
+  assert.ok(h.warnedAfter() != null, "warned");
+  assert.deepStrictEqual(h.scheduled, [1000], "no extra interval started for the warning");
+});
+
+test("the warning appears on time, so its countdown starts at the configured time (#234)", () => {
+  for (const [limit, warn] of [[3 * MIN, 60 * 1000], [15 * MIN, 60 * 1000], [1 * MIN, 20 * 1000]]) {
+    const h = secondHarness(limit, warn);
+    h.run(limit + 5000);
+    assert.strictEqual(h.warnedAfter(), limit - warn, `limit ${limit / MIN} min: warned exactly ${warn / 1000} s before`);
+    assert.strictEqual(h.signedOutAfter(), limit, `limit ${limit / MIN} min: signed out exactly at the limit`);
   }
 });
