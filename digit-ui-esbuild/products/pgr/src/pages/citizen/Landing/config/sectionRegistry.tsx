@@ -35,7 +35,7 @@ import {
   NewsItem,
 } from "../content";
 import { LandingRoutes } from "../routes";
-import { buildRichItems, safeMediaSrc, fileStoreImageUrl, isFileStoreId, defaultItems, taggedIcon, defaultKey } from "./resolve";
+import { buildRichItems, safeMediaSrc, isFileStoreId, defaultItems, taggedIcon, defaultKey } from "./resolve";
 import type { LandingItemConfig, LandingMediaConfig, LandingSectionConfig } from "./types";
 
 export type Slot = "header" | "main" | "footer";
@@ -81,22 +81,15 @@ export interface SectionEntry {
   image?: true;
 }
 
-/** The state tenant the Builder uploads pictures under (the page only runs
- *  inside the DIGIT shell). */
-function stateTenantId(): string | undefined {
-  try {
-    return (window as any).Digit?.ULBService?.getStateId?.() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** media.imageId is either a pasted URL (passed through safeMediaSrc) or the
- *  file-store id of an uploaded picture, served anonymously at a stable path. */
+/** media.imageId is a pasted URL or, for an uploaded picture, its public path
+ *  (/file-store/<bucket>/<tenant>/pgr-landing/...), both passed through
+ *  safeMediaSrc. A bare file-store id (saved by older Builders) can't be shown
+ *  any more: the file store needs a login (VAPT #223) and an <img> can't send
+ *  one. It yields undefined, so the section falls back to its built-in visual
+ *  instead of a broken image; re-selecting the picture in the Builder fixes it. */
 function mediaUrl(media?: LandingMediaConfig): string | undefined {
   const id = media?.imageId;
-  const tenant = stateTenantId();
-  if (isFileStoreId(id) && tenant) return fileStoreImageUrl(id as string, tenant);
+  if (isFileStoreId(id)) return undefined;
   return safeMediaSrc(id);
 }
 
