@@ -230,7 +230,7 @@ public class ServiceRequestValidatorTest {
         ServiceRequest req = reopenRequest();   // body claims accountId = the caller
         stubPersisted(req, "a-different-citizen", System.currentTimeMillis());
         stubWindow(WINDOW_MS);
-        assertCode("INVALID_ACTION", () -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
+        assertCode("UNAUTHORIZED_UPDATE", () -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
     }
 
     /**
@@ -274,7 +274,51 @@ public class ServiceRequestValidatorTest {
     void nonReopenAction_ignoresReopenWindow() {
         ServiceRequest req = reopenRequest();
         req.getWorkflow().setAction("RESOLVE");
-        stubPersisted(req, "someone-else", 0L);   // would fail every reopen check
+        stubPersisted(req, "citizen-uuid", 0L);   // owner; stale 0L would fail every reopen check — proves the window is skipped
+        assertDoesNotThrow(() -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
+    }
+
+    // ── validateCitizenOwnership: the IDOR guard, applies to EVERY citizen action ──────────
+
+    /** Core IDOR regression: a non-owner citizen is blocked even on a non-windowed action. */
+    @Test
+    void update_nonOwnerCitizenOnAnyAction_throwsUnauthorized() {
+        ServiceRequest req = buildRequest("LOC001", "POTHOLE");
+        req.getWorkflow().setAction("COMMENT");                 // not REOPEN/WITHDRAW: no window consulted
+        req.getRequestInfo().getUserInfo().setUuid("attacker-uuid");
+        stubPersisted(req, "victim-uuid", System.currentTimeMillis());
+        assertCode("UNAUTHORIZED_UPDATE", () -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
+    }
+
+    /** The owning citizen may act on a non-windowed action. */
+    @Test
+    void update_owningCitizen_passesOwnership() {
+        ServiceRequest req = buildRequest("LOC001", "POTHOLE");
+        req.getWorkflow().setAction("COMMENT");
+        req.getRequestInfo().getUserInfo().setUuid("citizen-uuid");
+        stubPersisted(req, "citizen-uuid", System.currentTimeMillis());
+        assertDoesNotThrow(() -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
+    }
+
+    /** A forged accountId in the body cannot grant access: the check uses caller uuid vs the DB row. */
+    @Test
+    void update_forgedBodyAccountId_doesNotGrantAccess() {
+        ServiceRequest req = buildRequest("LOC001", "POTHOLE");
+        req.getWorkflow().setAction("COMMENT");
+        req.getRequestInfo().getUserInfo().setUuid("attacker-uuid");
+        req.getService().setAccountId("attacker-uuid");          // forged body claims ownership
+        stubPersisted(req, "victim-uuid", System.currentTimeMillis());
+        assertCode("UNAUTHORIZED_UPDATE", () -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
+    }
+
+    /** Employees are not subject to the citizen ownership check (workflow RBAC governs them). */
+    @Test
+    void update_employeeNonOwner_notBlockedByOwnership() {
+        ServiceRequest req = buildRequest("LOC001", "POTHOLE");
+        req.getWorkflow().setAction("COMMENT");
+        req.getRequestInfo().getUserInfo().setType("EMPLOYEE");
+        req.getRequestInfo().getUserInfo().setUuid("employee-uuid");
+        stubPersisted(req, "some-citizen-uuid", System.currentTimeMillis());
         assertDoesNotThrow(() -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
     }
 
@@ -359,11 +403,11 @@ public class ServiceRequestValidatorTest {
     }
 
     @Test
-    void withdraw_citizenOnSomeoneElsesComplaint_throwsInvalidAction() {
+    void withdraw_citizenOnSomeoneElsesComplaint_throwsUnauthorized() {
         ServiceRequest req = withdrawRequest();   // body claims accountId = the caller
         stubPersistedForWithdraw(req, "a-different-citizen", System.currentTimeMillis());
         stubWithdrawWindow(WITHDRAW_WINDOW_MS);
-        assertCode("INVALID_ACTION", () -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
+        assertCode("UNAUTHORIZED_UPDATE", () -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
     }
 
     /** A counter/call-centre employee may withdraw any complaint (no ownership check) within the window. */
@@ -405,7 +449,7 @@ public class ServiceRequestValidatorTest {
     void nonWithdrawAction_ignoresWithdrawWindow() {
         ServiceRequest req = withdrawRequest();
         req.getWorkflow().setAction("RESOLVE");
-        stubPersistedForWithdraw(req, "someone-else", 0L);   // would fail every withdraw check
+        stubPersistedForWithdraw(req, "citizen-uuid", 0L);   // owner; stale 0L would fail every withdraw check — proves the window is skipped
         assertDoesNotThrow(() -> validator.validateUpdate(req, buildMdmsData("POTHOLE")));
     }
 
