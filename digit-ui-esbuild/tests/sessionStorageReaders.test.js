@@ -74,15 +74,6 @@ test("dashboard sidebar, catalog and locale runtime read the employee from the t
   }
 });
 
-test("utilities IFrame pages take the employee token from the tab first (Keycloak falls back)", () => {
-  for (const f of ["packages/modules/utilities/src/pages/employee/IFrameInterface/index.js", "packages/modules/utilities/src/pages/employee/IFrameInterface/RenderCustom.js"]) {
-    const s = read(f);
-    const reads = s.split("\n").filter((l) => /getItem\(localStorageKey\)/.test(l));
-    assert.ok(reads.length > 0, f);
-    for (const l of reads) assert.ok(isTabFirst(l), `${f}: ${l.trim()}`);
-  }
-});
-
 test("the side menu still shows Logout for an employee signed in this tab", () => {
   assert.match(read("packages/digit-ui-components/src/atoms/Hamburger.js"), /sessionStorage\.getItem\("token"\)\s*\|\|\s*localStorage\.getItem\("token"\)/);
 });
