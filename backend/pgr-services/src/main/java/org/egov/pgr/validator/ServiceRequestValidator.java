@@ -109,12 +109,37 @@ public class ServiceRequestValidator {
             throw new CustomException("INVALID_SERVICE_REQUEST_ID",
                     "serviceRequestId does not match the complaint id");
         }
+        // Authorization: a citizen may act only on their own complaint. This covers every
+        // citizen action (RATE, COMMENT, …); validateActionWindow additionally bounds the
+        // time-limited ones (REOPEN, WITHDRAW). Without this a citizen who learns another
+        // complaint's id could tamper with it — IDOR / Broken Object Level Authorization
+        // (OWASP API1). Employees/CSR act on behalf of citizens and are authorized by the
+        // workflow role checks, so they are intentionally not constrained here.
+        validateCitizenOwnership(request, persistedService);
+
         validateActionWindow(request, persistedService);
 
         // TO DO
 
         return persistedService;
 
+    }
+
+    /**
+     * Ensures a CITIZEN caller owns the complaint they are updating. Non-owner citizen
+     * updates are rejected regardless of the workflow action.
+     * @param request the incoming update request
+     * @param persistedService the current record as stored in the DB (source of truth)
+     */
+    private void validateCitizenOwnership(ServiceRequest request, Service persistedService){
+        RequestInfo requestInfo = request.getRequestInfo();
+        if (requestInfo.getUserInfo() == null
+                || !USERTYPE_CITIZEN.equalsIgnoreCase(requestInfo.getUserInfo().getType()))
+            return;
+        String callerUuid = requestInfo.getUserInfo().getUuid();
+        if (callerUuid == null || !callerUuid.equalsIgnoreCase(persistedService.getAccountId()))
+            throw new CustomException("UNAUTHORIZED_UPDATE",
+                    "You are not authorized to update this complaint");
     }
 
     /**
