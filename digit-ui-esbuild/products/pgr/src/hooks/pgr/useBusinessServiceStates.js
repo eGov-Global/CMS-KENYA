@@ -44,8 +44,8 @@ const useBusinessServiceStates = (tenantId, { enabled = true } = {}) => {
   };
 
   // Cache the whole BusinessService (not just states) under the one shared
-  // key so other consumers (useAutoAssignment's role derivation) don't issue
-  // a second identical request for the same tenant.
+  // key so other consumers don't issue a second identical request for the
+  // same tenant.
   const { data: businessService = null, isLoading } = useQuery(
     ["pgrBusinessServiceStates", tenantId],
     fetchBusinessService,
