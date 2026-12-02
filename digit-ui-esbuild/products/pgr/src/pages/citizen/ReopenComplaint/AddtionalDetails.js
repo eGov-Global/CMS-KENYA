@@ -28,7 +28,6 @@ const AddtionalDetails = (props) => {
   // find who can act on the reopened state, and a click that beats the fetch
   // would send the reopen unassigned — into nobody's queue.
   const { businessService, isLoading: workflowLoading } = Digit.Hooks.pgr.useBusinessServiceStates(reopenTenant);
-  const autoAssignment = Digit.Hooks.pgr.useAutoAssignment(reopenTenant);
   const queryClient = useQueryClient();
 
   // CCSD-2082 Issue 3: reason details are now MANDATORY (reverses CCSD-1955,
@@ -122,23 +121,14 @@ const AddtionalDetails = (props) => {
       //    fronts creation with a GRO triage stop, so the create-path roles
       //    picked the assessor who filed the complaint and the engine refused
       //    the reopen with INVALID_ASSIGNEE (#61).
-      // 4) Otherwise fresh department+jurisdiction routing, the resolver the
-      //    citizen create flow uses. On Nairobi that resolver's pool is the
-      //    create path's GROs, whom PENDINGATLME does not accept — a known
-      //    gap for complaints whose history names no officer.
+      // Otherwise the reopen goes unassigned: on Nairobi it returns to
+      // PENDINGFORASSIGNMENT, where a GRO assigns it. Department+jurisdiction
+      // auto-assignment is Bomet-only.
       const reopenStatus = complaintDetails?.service?.applicationStatus;
-      let reopenAssignee = await findReopenAssignee(wfTenant, businessId, {
+      const reopenAssignee = await findReopenAssignee(wfTenant, businessId, {
         targetStates: transitionTargetStateNames(businessService, reopenStatus, "REOPEN"),
         reopenRoles: deriveTransitionAssigneeRoles(businessService, reopenStatus, "REOPEN"),
       });
-      if (!reopenAssignee) {
-        const resolved = autoAssignment.resolve({
-          departmentCode: complaintDetails?.service?.additionalDetail?.autoAssignment?.departmentCode,
-          localityCode: complaintDetails?.service?.address?.locality?.code,
-          seed: `${businessId}:reopen`,
-        });
-        reopenAssignee = resolved?.uuid || null;
-      }
       const assignes = reopenAssignee ? [reopenAssignee] : [];
       complaintDetails.workflow = getUpdatedWorkflow(
         reopenDetails,

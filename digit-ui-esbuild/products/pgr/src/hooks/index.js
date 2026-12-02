@@ -8,7 +8,6 @@ import usePGRUpdate from "./pgr/usePGRUpdate";
 import useServiceDefs from "./pgr/useServiceDefs";
 import useMobileValidation from "./pgr/useMobileValidation";
 import usePGRInboxSearch from "./pgr/usePGRInboxSearch";
-import useAutoAssignment from "./pgr/useAutoAssignment";
 import useBusinessServiceStates from "./pgr/useBusinessServiceStates";
 
 const pgr = {
@@ -21,7 +20,6 @@ const pgr = {
   useServiceDefs,
   useMobileValidation,
   usePGRInboxSearch,
-  useAutoAssignment,
   useBusinessServiceStates,
 };
 
