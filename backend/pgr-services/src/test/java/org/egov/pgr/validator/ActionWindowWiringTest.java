@@ -153,14 +153,18 @@ class ActionWindowWiringTest {
         assertEquals("Complaint is closed", ex.getMessage());
     }
 
-    /** Same ownership message REOPEN has always returned (pre-actionWindows behaviour). */
+    /**
+     * A non-owner citizen is refused before the action window is even checked: the
+     * citizen-ownership IDOR guard (validateCitizenOwnership) runs first and rejects any
+     * action on a complaint the caller does not own, regardless of the action.
+     */
     @Test
-    void reopen_byAnotherCitizen_keepsItsOriginalMessage() {
+    void reopen_byAnotherCitizen_isRefusedByOwnershipGuard() {
         ServiceRequest req = update("REOPEN", "citizen-2", "CITIZEN");
         persisted("citizen-1", ago(10 * 24 * HOUR), ago(HOUR));
         CustomException ex = assertThrows(CustomException.class, () -> validator.validateUpdate(req, complaintHierarchy()));
-        assertEquals("INVALID_ACTION", ex.getCode());
-        assertEquals("Not authorized to re-open the complain", ex.getMessage());
+        assertEquals("UNAUTHORIZED_UPDATE", ex.getCode());
+        assertEquals("You are not authorized to update this complaint", ex.getMessage());
     }
 
     // ── actionWindows in MDMS overrides the shipped defaults ──────────────────
