@@ -1083,6 +1083,12 @@ services:
       #   egov.wf.max.limit=100     →  EGOV_WF_MAX_LIMIT
       EGOV_WF_DEFAULT_LIMIT: '200'
       EGOV_WF_MAX_LIMIT: '200'
+      # Fuzzy businessId search wraps each id as LIKE ANY(ARRAY['%<id>%']), so a
+      # short id (BFH-2026-1) also matches its longer siblings (BFH-2026-10..18).
+      # PGR's enrichWorkflow then sees processInstances.size != requestIds.size and
+      # throws WORKFLOW_NOT_FOUND. false => exact "businessId IN (...)". Image default
+      # is true (egov.wf.fuzzysearch.isFuzzyEnabled=true in app.properties). Ref: IDOR/BGRM.
+      EGOV_WF_FUZZYSEARCH_ISFUZZYENABLED: 'false'
       JAVA_TOOL_OPTIONS: -Xms128m -Xmx384m -javaagent:/otel/opentelemetry-javaagent.jar ${MAC_JVM_OPTS:-}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8109/egov-workflow-v2/health >/dev/null 2>&1 || exit 1"]
