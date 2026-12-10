@@ -106,6 +106,7 @@ public class NotificationGoldenOutputTest {
         placeholderValues.put("rating", "5");
         placeholderValues.put("status", "Resolved");
         placeholderValues.put("download_link", "https://sho.rt/abc"); // fixed shortener result, no HTTP call
+        placeholderValues.put("website", "https://bomet.example");    // per-tenant citizen portal ({website}), #252
     }
 
     // ---- §11 transition table (SMS-only, the no-op-cutover gate) ----------------------------------
